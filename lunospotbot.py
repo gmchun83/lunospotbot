@@ -5,6 +5,7 @@ import requests
 import logging
 import asyncio
 import sys
+import argparse
 from telegram import Update, Bot
 from telegram.ext import Application, CommandHandler
 import traceback
@@ -12,9 +13,36 @@ import time
 import mysql.connector
 from pathlib import Path
 
-exchanger_id=1
-pair_id=3
-trading_folder="xrpmyr"
+exchanger_id = 1
+
+
+def _resolve_pair_id(default: int = 3) -> int:
+    """Resolve the trading pair ID from CLI arguments or environment variables."""
+    resolved = default
+    env_value = os.getenv("PAIR_ID")
+
+    if env_value:
+        try:
+            resolved = int(env_value)
+        except ValueError:
+            print(
+                f"⚠️ Invalid PAIR_ID environment value '{env_value}'. Using default {default}.",
+                file=sys.stderr,
+            )
+
+    if "--pair-id" in sys.argv:
+        parser = argparse.ArgumentParser(add_help=False)
+        parser.add_argument("--pair-id", dest="pair_id", type=int)
+        args, remaining = parser.parse_known_args()
+        if args.pair_id is not None:
+            resolved = args.pair_id
+        sys.argv = [sys.argv[0]] + remaining
+
+    return resolved
+
+
+pair_id = _resolve_pair_id()
+trading_folder = f"pair_{pair_id}"
 total_buy_amount = 0.0  # Total MYR spent on buying
 total_volume = 0.0  # Total Tokens volume bought
 profit = 0.0  # Total profit
@@ -73,6 +101,29 @@ logger.addHandler(console_handler)
 # Monthly rotating file handler
 monthly_handler = MonthlyLogFileHandler(log_dir, trading_folder)
 logger.addHandler(monthly_handler)
+
+
+def _update_logging_folder(pair_name: str) -> None:
+    """Update the log directory to reflect the current trading pair."""
+    global trading_folder, log_dir, monthly_handler
+
+    sanitized = pair_name.lower().replace("/", "") if pair_name else ""
+    if not sanitized or sanitized == trading_folder:
+        return
+
+    new_log_dir = f"/home/bot/wallace/luno/{sanitized}/logs"
+    os.makedirs(new_log_dir, exist_ok=True)
+
+    # Replace existing file handler with a new one pointing to the updated folder
+    if monthly_handler:
+        logger.removeHandler(monthly_handler)
+        monthly_handler.close()
+
+    trading_folder = sanitized
+    log_dir = new_log_dir
+    monthly_handler = MonthlyLogFileHandler(log_dir, trading_folder)
+    logger.addHandler(monthly_handler)
+    logging.info(f"🗂️ Log directory updated to {log_dir}")
 # Load environment variables from .env if available
 def load_env_file(env_path: Path) -> None:
     if not env_path.exists():
@@ -155,6 +206,9 @@ def load_config_from_db():
             ma_auto = bool(pair_row.get("ma_auto", 0))
             TELEGRAM_BOT_TOKEN = pair_row["telegram_bot_token"]
             CHAT_ID = pair_row["chat_id"]
+
+            _update_logging_folder(TRADING_PAIR)
+            logging.info(f"🎯 Using trading pair {TRADING_PAIR} (pair_id={pair_id})")
 
         cursor.close()
         conn.close()
