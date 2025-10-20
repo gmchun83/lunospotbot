@@ -663,6 +663,39 @@ def cancel_all_orders():
         logging.warning("No pending orders to cancel or failed to fetch orders.")
 
 
+def calculate_pending_sell_value() -> float:
+    """Calculate the total quote currency tied up in pending sell orders."""
+    total_value = 0.0
+    try:
+        params = {"pair": TRADING_PAIR}
+        response = luno_request("/api/1/listorders", method="GET", params=params)
+
+        if response and "orders" in response:
+            for order in response["orders"]:
+                if order.get("state") != "PENDING" or order.get("type") != "ASK":
+                    continue
+
+                price = float(order.get("limit_price") or order.get("price") or 0.0)
+                limit_volume = float(order.get("limit_volume") or order.get("volume") or 0.0)
+                filled_volume = float(order.get("base") or 0.0)
+                remaining_volume = max(limit_volume - filled_volume, 0.0)
+
+                total_value += remaining_volume * price
+
+    except Exception as error:
+        logging.error(f"❌ Failed to calculate pending sell value: {error}")
+
+    return total_value
+
+
+def get_total_committed_quote():
+    """Return the total quote committed (buys + pending sells) and pending sell value."""
+    global total_buy_amount
+
+    pending_sell_value = calculate_pending_sell_value()
+    committed_quote = total_buy_amount + pending_sell_value
+    return committed_quote, pending_sell_value
+
 
 def fetch_current_fees():
     """
@@ -916,11 +949,10 @@ def place_sell_order(volume, price):
             order_id = response["order_id"]
             base_balance =0.0
             fetch_balances()
-            quote_balance += apply_trade_fee(volume * price,side="SELL")
             # total_buy_amount = 0.0
             # total_volume = 0.0
             # avg_buy_price = None
- 
+
             return order_id
 
         # Handle insufficient funds or other errors
@@ -1027,8 +1059,9 @@ async def run_grid_bot():
         # Buy logic
     if avg_buy_price is None or (price < avg_buy_price * (1 - drop_percentage / 100)):
         spend_amount = buy_limit
-        if total_buy_amount + spend_amount <= TOTAL_BUY_LIMIT:
-         
+        committed_quote, pending_sell_value = get_total_committed_quote()
+        if committed_quote + spend_amount <= TOTAL_BUY_LIMIT:
+
             if quote_balance < spend_amount:
                 logging.warning(f"💸 Skipping buy: Not enough {QUOTE_CURRENCY}. Required: {spend_amount}, Available: {quote_balance}")
                 await send_telegram_message(f"💸 Not enough balance to buy. Required: {spend_amount}, Available: {quote_balance}")
@@ -1045,10 +1078,19 @@ async def run_grid_bot():
                     log_trade_to_db("BUY", volume, price, adjusted_spend_amount, 0, order_id)
                     logging.info(f"[N] BUY: Spent {adjusted_spend_amount:.2f} MYR at {price:.2f} MYR. stop_loss_price: {stop_loss_price:.2f} MYR, target_price: {target_price:.2f} MYR stop_loss_percentage: {stop_loss_percentage:.2f}% profit_target_percentage: {profit_target_percentage:.2f}% taker_fee_percentage: {taker_fee_percentage:.2f}%")
                     await send_telegram_message(f"[N] BUY: Spent {adjusted_spend_amount:.2f} MYR at {price:.2f} MYR.stop_loss_price: {stop_loss_price:.2f} MYR, target_price: {target_price:.2f} MYR stop_loss_percentage: {stop_loss_percentage:.2f}% profit_target_percentage: {profit_target_percentage:.2f}% taker_fee_percentage: {taker_fee_percentage:.2f}%")
-                    
+
         else:
-            logging.info(f"[Skip Buying] Max Buy Quota Reach.MAX Quote:{TOTAL_BUY_LIMIT} MAX Quote Balance:{TOTAL_BUY_LIMIT-total_buy_amount} Total Buy Amount:{total_buy_amount}")
-            await send_telegram_message(f"[Skip Buying] Max Buy Quota Reach.MAX Quote:{TOTAL_BUY_LIMIT} MAX Quote Balance:{TOTAL_BUY_LIMIT-total_buy_amount} Total Buy Amount:{total_buy_amount}")
+            remaining_quota = max(TOTAL_BUY_LIMIT - committed_quote, 0.0)
+            logging.info(
+                f"[Skip Buying] Max Buy Quota Reach. Max Quote:{TOTAL_BUY_LIMIT} "
+                f"Remaining Quote Balance:{remaining_quota} Total Buy Amount:{total_buy_amount} "
+                f"Pending Sell Value:{pending_sell_value}"
+            )
+            await send_telegram_message(
+                f"[Skip Buying] Max Buy Quota Reach. Max Quote:{TOTAL_BUY_LIMIT} "
+                f"Remaining Quote Balance:{remaining_quota} Total Buy Amount:{total_buy_amount} "
+                f"Pending Sell Value:{pending_sell_value}"
+            )
                 
     if avg_buy_price and price >= avg_buy_price * (1 + profit_target_percentage / 100):
         if total_volume <= min_amount_sell:
@@ -1198,11 +1240,19 @@ async def run_reverse_grid_bot():
     
         if avg_buy_price is not None and price <= avg_buy_price * (1 - profit_target_percentage / 100):
             buy_amount = buy_limit
-            if total_buy_amount + buy_amount > TOTAL_BUY_LIMIT:
-                logging.warning("❌ Reverse Grid Bot: Total buy amount limit reached. No further buys.")
-                await send_telegram_message("❌ Reverse Grid Bot: Buy limit reached. No further buys.")
+            committed_quote, pending_sell_value = get_total_committed_quote()
+            if committed_quote + buy_amount > TOTAL_BUY_LIMIT:
+                remaining_quota = max(TOTAL_BUY_LIMIT - committed_quote, 0.0)
+                logging.warning(
+                    "❌ Reverse Grid Bot: Total buy amount limit reached. "
+                    f"Remaining Quote Balance:{remaining_quota} Pending Sell Value:{pending_sell_value}"
+                )
+                await send_telegram_message(
+                    "❌ Reverse Grid Bot: Buy limit reached. "
+                    f"Remaining Quote Balance:{remaining_quota} Pending Sell Value:{pending_sell_value}"
+                )
                 return
-    
+
             if quote_balance < buy_amount:
                 logging.warning(f"💸 Skipping buy: Not enough {QUOTE_CURRENCY}. Required: {buy_amount}, Available: {quote_balance}")
                 await send_telegram_message(f"💸 Not enough balance to buy. Required: {buy_amount}, Available: {quote_balance}")
