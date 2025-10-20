@@ -10,6 +10,7 @@ from telegram.ext import Application, CommandHandler
 import traceback
 import time
 import mysql.connector
+from pathlib import Path
 
 exchanger_id=1
 pair_id=3
@@ -72,16 +73,40 @@ logger.addHandler(console_handler)
 # Monthly rotating file handler
 monthly_handler = MonthlyLogFileHandler(log_dir, trading_folder)
 logger.addHandler(monthly_handler)
+# Load environment variables from .env if available
+def load_env_file(env_path: Path) -> None:
+    if not env_path.exists():
+        return
+
+    try:
+        with env_path.open("r") as env_file:
+            for line in env_file:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip())
+    except Exception as env_error:
+        logging.warning(f"⚠️ Failed to load .env file: {env_error}")
+
+
+# Initialize environment variables
+load_env_file(Path(__file__).resolve().parent / ".env")
+
+
 # Define DB connection first so it can be used in config loader
 def get_db_connection():
     return mysql.connector.connect(**DB_CONFIG)
 
+
 # MySQL DB config
 DB_CONFIG = {
-    "host": "localhost",
-    "user": "ivrbiz_bot",
-    "password": "5wNd9mEpRmIX",
-    "database": "ivrbiz_bot"
+    "host": os.getenv("DB_HOST", "localhost"),
+    "user": os.getenv("DB_USER", "ivrbiz_bot"),
+    "password": os.getenv("DB_PASSWORD", "5wNd9mEpRmIX"),
+    "database": os.getenv("DB_NAME", "ivrbiz_bot"),
 }
 
 # Load config from DB
